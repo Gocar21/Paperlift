@@ -1,0 +1,7 @@
+node_modules
+dist
+public/pdfjs
+.vercel
+.env*
+*.log
+.DS_Store
