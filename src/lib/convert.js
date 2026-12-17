@@ -1,17 +1,18 @@
 // Imports any supported file and returns editable HTML for the editor.
 import { baseName, escapeHtml, fileKind, fileToCanvas, CancelledError } from './files.js'
-import { linesToHtml, itemsToLines, ocrToItems, injectMarks } from './layout.js'
+import { pageToHtml, ocrToItems, injectMarks } from './layout.js'
 import { formatCode, formatNumber } from './excelFormat.js'
 
-// The editor slows down sharply with table size (3,000 cells open in about a second, 10,000 in six,
-// 30,000 hang the tab), so big tables are cut and the user is told what was left out.
-const MAX_CELLS = 6000
-const MAX_COLS = 30
+// Word allows at most 63 columns. The cell limits keep the tab responsive: the editor has to draw
+// every cell, a file does not. Anything cut is reported to the user.
+const EDITOR_LIMIT = { cells: 30000, cols: 63 }
+const FILE_LIMIT = { cells: 60000, cols: 63 }
 
 /**
  * @param {File} file
  * @param {{ onProgress?: (p: {label: string, detail?: string, progress?: number|null}) => void,
- *           signal?: {cancelled: boolean}, forceOcr?: boolean }} opts
+ *           signal?: {cancelled: boolean}, forceOcr?: boolean, toFile?: boolean }} opts
+ *        toFile: the result goes straight into a file, so big tables do not have to fit the editor
  * @returns {Promise<{ title: string, html: string, uncertain: number, ocrPages: number, pages: number, note?: string }>}
  *          `note` says what was left out, if anything.
  */
@@ -19,6 +20,7 @@ export async function importFile(file, opts = {}) {
   const kind = fileKind(file)
   const title = baseName(file.name)
   const report = opts.onProgress || (() => {})
+  const limit = opts.toFile ? FILE_LIMIT : EDITOR_LIMIT
   const check = () => {
     if (opts.signal?.cancelled) throw new CancelledError()
   }
@@ -41,7 +43,7 @@ export async function importFile(file, opts = {}) {
     case 'pptx':
       return { title, ...(await pptxToHtml(file, report)) }
     case 'xlsx':
-      return { title, ...(await xlsxToHtml(file, report)) }
+      return { title, ...(await xlsxToHtml(file, report, limit)) }
     case 'rtf':
       return { title, html: rtfToHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'markdown': {
@@ -51,7 +53,7 @@ export async function importFile(file, opts = {}) {
     case 'html':
       return { title, html: cleanHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'csv':
-      return { title, ...csvToHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, ...csvToHtml(await file.text(), limit), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'text':
       return { title, html: textToHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'legacy':
@@ -83,18 +85,22 @@ export async function pdfToHtml(bytes, { report, check, forceOcr = false }) {
       const chars = countChars(items)
       if (!forceOcr && chars >= 25) {
         let all = items
-        // Short pages may be forms: keep their drawn blanks and checkboxes.
-        if (chars < 4000) {
+        let tables = []
+        // Look at the page itself for tables, drawn blanks and checkboxes. Very long PDFs
+        // only get this for short pages, which are the likely forms.
+        if (chars < 4000 || pdf.numPages <= 40) {
           try {
             const { findMarks } = await import('./fields.js')
             const { canvas } = await renderPage(page, 2)
             const sizes = items.map((it) => it.size).sort((a, b) => a - b)
-            all = injectMarks(items, findMarks(canvas, (sizes[sizes.length >> 1] || 11) * 2), 2)
+            const marks = findMarks(canvas, (sizes[sizes.length >> 1] || 11) * 2)
+            all = injectMarks(items, marks, 2)
+            tables = marks.tables
           } catch {
             /* plain text is fine */
           }
         }
-        parts.push(linesToHtml(itemsToLines(all)))
+        parts.push(pageToHtml(all, { tables, scale: 2 }))
       } else {
         // Scanned page: render at ~216 dpi and read it.
         const { canvas } = await renderPage(page, 3)
@@ -106,7 +112,7 @@ export async function pdfToHtml(bytes, { report, check, forceOcr = false }) {
             progress: p.label === 'Reading text' && p.progress != null ? (i - 1 + p.progress) / pdf.numPages : null,
           }),
         )
-        if (!r.html && chars > 0) parts.push(linesToHtml(itemsToLines(items)))
+        if (!r.html && chars > 0) parts.push(pageToHtml(items))
         else parts.push(r.html)
         uncertain += r.uncertain
         ocrPages++
@@ -125,8 +131,8 @@ async function ocrCanvas(canvas, onProgress) {
   const data = await recognize(eraseLines(canvas), onProgress)
   const { items, uncertain } = ocrToItems(data)
   const hs = items.map((i) => i.size * 0.8).sort((a, b) => a - b)
-  const withMarks = injectMarks(items, findMarks(canvas, hs[hs.length >> 1]), 1)
-  return { html: linesToHtml(itemsToLines(withMarks), { ocr: true }), uncertain }
+  const marks = findMarks(canvas, hs[hs.length >> 1])
+  return { html: pageToHtml(injectMarks(items, marks), { ocr: true, tables: marks.tables }), uncertain }
 }
 
 /** Runs OCR over one or more page images (photos, scans). */
@@ -264,7 +270,7 @@ async function pptxToHtml(file, report) {
   return { html: html || '<p></p>', uncertain: 0, ocrPages: 0, pages: slides.length }
 }
 
-async function xlsxToHtml(file, report) {
+async function xlsxToHtml(file, report, limit) {
   report({ label: 'Opening spreadsheet', progress: null })
   const zip = await loadZip(file)
   const shared = zip.file('xl/sharedStrings.xml')
@@ -284,7 +290,7 @@ async function xlsxToHtml(file, report) {
     formats = xfs ? byDirect(xfs, 'xf').map((xf) => formatCode(Number(xf.getAttribute('numFmtId') || 0), custom)) : []
   }
   const cut = []
-  let budget = MAX_CELLS
+  let budget = limit.cells
   const colIndex = (ref) => {
     const letters = ref.replace(/\d+/g, '')
     let n = 0
@@ -314,7 +320,7 @@ async function xlsxToHtml(file, report) {
       }
       return cells
     })
-    const { width, rows: grid, missing } = fitTable(fullGrid, budget)
+    const { width, rows: grid, missing } = fitTable(fullGrid, budget, limit.cols)
     budget -= grid.length * width
     const name = sheet.getAttribute('name') || 'Sheet'
     if (missing) cut.push(`“${name}” ${missing}`)
@@ -337,11 +343,11 @@ async function xlsxToHtml(file, report) {
   return { html: html || '<p></p>', uncertain: 0, ocrPages: 0, pages: 1, note }
 }
 
-/** Keeps as much of a table as the editor can handle. `missing` says what was cut, or ''. */
-function fitTable(all, budget) {
+/** Keeps as much of a table as fits the limit. `missing` says what was cut, or ''. */
+function fitTable(all, budget, maxCols) {
   const n = (x) => x.toLocaleString('en-US')
   const cols = all.reduce((max, r) => Math.max(max, r.length), 0)
-  const width = Math.min(MAX_COLS, cols)
+  const width = Math.min(maxCols, cols)
   const rows = all.slice(0, Math.max(1, Math.floor(budget / Math.max(1, width))))
   const parts = []
   if (rows.length < all.length) parts.push(`the first ${n(rows.length)} of ${n(all.length)} rows`)
@@ -358,7 +364,7 @@ export function textToHtml(text) {
     .join('')
 }
 
-function csvToHtml(text) {
+function csvToHtml(text, limit) {
   const rows = []
   let row = []
   let cell = ''
@@ -390,7 +396,7 @@ function csvToHtml(text) {
   }
   const filled = rows.filter((r) => r.some((c) => c.trim()))
   if (!filled.length) return { html: '<p></p>' }
-  const { width, rows: limited, missing } = fitTable(filled, MAX_CELLS)
+  const { width, rows: limited, missing } = fitTable(filled, limit.cells, limit.cols)
   const html = `<table>${limited
     .map(
       (r, ri) =>

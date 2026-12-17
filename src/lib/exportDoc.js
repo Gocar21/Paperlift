@@ -53,7 +53,7 @@ export async function toDocx(json, { title = 'Document' } = {}) {
   const d = await import('docx')
   const {
     Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, Table, TableRow, TableCell,
-    WidthType, ExternalHyperlink, ImageRun, BorderStyle, ShadingType, LevelFormat,
+    WidthType, ExternalHyperlink, ImageRun, BorderStyle, ShadingType, LevelFormat, PageOrientation,
   } = d
 
   const images = new Map()
@@ -224,6 +224,19 @@ export async function toDocx(json, { title = 'Document' } = {}) {
       style: { paragraph: { indent: { left: 720 * (l + 1), hanging: 360 } } },
     }))
 
+  // Wide tables get a landscape page, as wide as Word allows (22 in) if they need it.
+  let columns = 0
+  walk(json, (n) => {
+    if (n.type === 'tableRow') columns = Math.max(columns, (n.content || []).reduce((sum, c) => sum + (c.attrs?.colspan || 1), 0))
+  })
+  const wide = columns > 8
+  const margin = wide ? 1080 : 1440
+  const page = {
+    margin: { top: margin, right: margin, bottom: margin, left: margin },
+    // docx swaps these two for landscape pages
+    ...(wide && { size: { orientation: PageOrientation.LANDSCAPE, width: 12240, height: Math.min(31680, Math.max(15840, columns * 1100 + 2 * margin)) } }),
+  }
+
   const children = blocks(json.content)
   const doc = new Document({
     title,
@@ -237,7 +250,7 @@ export async function toDocx(json, { title = 'Document' } = {}) {
     },
     sections: [
       {
-        properties: { page: { margin: { top: 1440, right: 1440, bottom: 1440, left: 1440 } } },
+        properties: { page },
         children: children.length ? children : [new Paragraph({ children: [] })],
       },
     ],

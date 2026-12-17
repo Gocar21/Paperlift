@@ -16,7 +16,7 @@ Turn PDFs, scans and photos into documents you can edit, download them as Word, 
 
 | Format | What is kept |
 | --- | --- |
-| PDF, photos, scans | Text, headings, lists, alignment, form blanks and checkboxes |
+| PDF, photos, scans | Text, headings, lists, alignment, columns (in reading order), ruled tables, form blanks and checkboxes |
 | Word (`.docx`), OpenDocument (`.odt`) | Text, headings, bold and italic, lists, tables |
 | Excel (`.xlsx`), CSV | Values as displayed (dates, percentages, currency), one table per sheet |
 | PowerPoint (`.pptx`) | The text of each slide |
@@ -26,8 +26,9 @@ Turn PDFs, scans and photos into documents you can edit, download them as Word, 
 ### Known limits
 
 - OCR needs an internet connection the first time, to download its language data.
-- Columns in multi-column PDFs, and tables in PDFs or scans, come out as plain paragraphs.
-- Tables over 6,000 cells or 30 columns are cut, with a message saying what was left out.
+- Text set in columns is read one column after the other, as a single column.
+- Tables without any ruled lines in a PDF or scan come out as lines of text.
+- The editor opens up to 30,000 cells of a spreadsheet, and converting straight to Word keeps up to 60,000, both with at most 63 columns. If anything is cut, a message says what.
 - Old Office formats (`.doc`, `.xls`, `.ppt`) need to be saved as `.docx` or PDF first.
 
 ## Run locally
@@ -47,7 +48,8 @@ npm run dev
 | --- | --- |
 | `src/lib/convert.js` | Opens every supported format and turns it into editable HTML |
 | `src/lib/layout.js` | Rebuilds paragraphs, headings and lists from positioned text |
-| `src/lib/fields.js` | Finds blanks and checkboxes in the page image and labels them |
+| `src/lib/columns.js` | Finds text columns and puts them in reading order |
+| `src/lib/fields.js` | Finds blanks, checkboxes and ruled tables in the page image, and labels form fields |
 | `src/lib/scan.js` | Page detection, perspective correction and clean-up |
 | `src/lib/exportDoc.js` | Writes the `.docx`, Markdown and HTML files |
 | `src/lib/fillExport.js` | Writes answers and signatures into the original PDF |

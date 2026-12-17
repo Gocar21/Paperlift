@@ -31,7 +31,7 @@ export function splitBlanks(words) {
   return { words: out, blanks }
 }
 
-function darkMask(canvas) {
+function darkMask(canvas, limit = 160) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   const { width: W, height: H } = canvas
   const px = ctx.getImageData(0, 0, W, H).data
@@ -39,7 +39,7 @@ function darkMask(canvas) {
   for (let i = 0, j = 0; i < mask.length; i++, j += 4) {
     if (px[j + 3] < 100) continue
     const lum = px[j] * 0.299 + px[j + 1] * 0.587 + px[j + 2] * 0.114
-    if (lum < 160) mask[i] = 1
+    if (lum < limit) mask[i] = 1
   }
   return { mask, W, H }
 }
@@ -355,7 +355,49 @@ export function findMarks(canvas, textH) {
     .filter((l) => l.y1 - l.y0 + 1 <= Math.max(4, th * 0.28) && l.x1 - l.x0 < W * 0.92 && l.y0 > H * 0.015 && l.y1 < H * 0.985)
     // skip table and box borders
     .filter((l) => !vLines.some((v) => v.x0 >= l.x0 - 4 && v.x1 <= l.x1 + 4 && v.y0 <= l.y1 + 4 && v.y1 >= l.y0 - 4))
-  return { rules, boxes: findCheckboxes(mask, W, H, th) }
+  let tables = findTables(mask, W, H, th)
+  // Many documents draw tables with pale grey lines.
+  if (!tables.length) tables = findTables(darkMask(canvas, 226).mask, W, H, th)
+  return { rules, boxes: findCheckboxes(mask, W, H, th), tables }
+}
+
+/** Finds ruled grids with at least 2 rows and 2 columns. Returns their line positions in px. */
+function findTables(mask, W, H, th) {
+  const thin = Math.max(5, th * 0.35)
+  const hs = horizontalLines(mask, W, H, Math.max(Math.round(th * 3), Math.round(W * 0.04))).filter((l) => l.y1 - l.y0 < thin)
+  const vs = verticalLines(mask, W, H, Math.max(Math.round(th * 1.1), 10))
+  const near = 4
+  const touch = (h, v) => v.x1 >= h.x0 - near && v.x0 <= h.x1 + near && v.y0 <= h.y1 + near && v.y1 >= h.y0 - near
+  const cluster = (values) => {
+    const out = []
+    for (const v of values.sort((a, b) => a - b)) if (!out.length || v - out[out.length - 1] > 6) out.push(v)
+    return out
+  }
+  const tables = []
+  const used = new Set()
+  for (const first of hs) {
+    if (used.has(first)) continue
+    // Collect every line connected to this one.
+    const group = { h: [], v: [] }
+    const queue = [['h', first]]
+    used.add(first)
+    while (queue.length) {
+      const [kind, line] = queue.pop()
+      group[kind].push(line)
+      for (const other of kind === 'h' ? vs : hs) {
+        if (used.has(other) || !(kind === 'h' ? touch(line, other) : touch(other, line))) continue
+        used.add(other)
+        queue.push([kind === 'h' ? 'v' : 'h', other])
+      }
+    }
+    if (group.h.length < 3 || !group.v.length) continue
+    const dividers = group.v.map((v) => ({ x: (v.x0 + v.x1) / 2, y0: v.y0, y1: v.y1 }))
+    // Tables without side borders still end where their horizontal lines end.
+    const xs = cluster([...dividers.map((d) => d.x), Math.min(...group.h.map((h) => h.x0)), Math.max(...group.h.map((h) => h.x1))])
+    const ys = cluster(group.h.map((h) => (h.y0 + h.y1) / 2))
+    if (xs.length >= 3 && ys.length >= 3) tables.push({ xs, ys, dividers })
+  }
+  return tables
 }
 
 /**

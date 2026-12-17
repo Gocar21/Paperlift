@@ -1,6 +1,7 @@
 // Turns positioned text (from a PDF text layer or from OCR) back into structured,
 // editable HTML: paragraphs, headings, lists, alignment, bold/italic and line breaks.
 import { escapeHtml } from './files.js'
+import { readingOrder } from './columns.js'
 
 const BULLET_RE = /^\s*([•●○◦▪■□►▸‣⁃∙·➢➤✓✔\-–—*]|[])\s+/
 const NUMBER_RE = /^\s*(\d{1,3})[.)]\s+/
@@ -27,7 +28,7 @@ function weightedMedian(pairs) {
 }
 
 /** Groups PDF text items into lines of styled runs. */
-export function itemsToLines(items) {
+function itemsToLines(items) {
   const sorted = [...items].sort((a, b) => a.base - b.base || a.x - b.x)
   const lines = []
   for (const it of sorted) {
@@ -68,6 +69,7 @@ export function itemsToLines(items) {
     const lastIt = l.items[l.items.length - 1]
     return {
       runs,
+      items: l.items,
       x0: first.x,
       x1: lastIt.x + lastIt.w,
       base: l.base,
@@ -176,18 +178,96 @@ function runsHtml(runs, { inHeading } = {}) {
     .join('')
 }
 
+const bodySize = (lines) => weightedMedian(lines.map((l) => [l.size, lineText(l).length])) || 12
+
 /**
- * Builds HTML for one page worth of lines.
- * opts.ocr: paragraphs come from the OCR engine (breakBefore), so trust those.
+ * Turns everything found on one page into HTML: tables as tables, columns one after the other.
+ * @param {Array} items positioned text
+ * @param {{ ocr?: boolean, tables?: Array, scale?: number }} opts tables come from findMarks, in px; scale = px per item unit
  */
-export function linesToHtml(rawLines, { ocr = false } = {}) {
-  const lines = dropPageNumbers(rawLines.filter((l) => lineText(l).trim()))
+export function pageToHtml(items, { ocr = false, tables = [], scale = 1 } = {}) {
+  const lines = dropPageNumbers(itemsToLines(items).filter((l) => lineText(l).trim()))
+  if (!lines.length) return ''
+  const body = bodySize(lines)
+  let rest = lines.flatMap((l) => l.items)
+  const placed = []
+  for (const t of tables) {
+    const table = buildTable(rest, t, scale)
+    if (!table) continue
+    rest = table.rest
+    placed.push({ str: '', table: table.html, x: t.xs[0] / scale, w: (t.xs[t.xs.length - 1] - t.xs[0]) / scale, base: t.ys[0] / scale, size: body })
+  }
+  return readingOrder([...rest, ...placed], body, body * (ocr ? 0.2 : 0.05))
+    .map((block) => {
+      const opts = { ocr, body, frame: block.frame }
+      const text = itemsToLines(block.items.filter((i) => !i.table))
+      let html = ''
+      let from = -Infinity
+      for (const t of block.items.filter((i) => i.table).sort((a, b) => a.base - b.base)) {
+        html += linesToHtml(text.filter((l) => l.base >= from && l.base < t.base), opts) + t.table
+        from = t.base
+      }
+      return html + linesToHtml(text.filter((l) => l.base >= from), opts)
+    })
+    .join('')
+}
+
+/** Puts the text that lies inside a ruled grid into table cells. Returns null if the grid is not a text table. */
+function buildTable(items, grid, scale) {
+  const xs = grid.xs.map((v) => v / scale)
+  const ys = grid.ys.map((v) => v / scale)
+  const rest = []
+  const cells = ys.slice(1).map(() => xs.slice(1).map(() => []))
+  for (const it of items) {
+    const cx = it.x + it.w / 2
+    const cy = it.base - it.size * 0.3
+    const c = xs.findIndex((x, i) => i + 1 < xs.length && cx >= x && cx < xs[i + 1])
+    const r = ys.findIndex((y, i) => i + 1 < ys.length && cy >= y && cy < ys[i + 1])
+    if (r >= 0 && c >= 0) cells[r][c].push(it)
+    else rest.push(it)
+  }
+  // Charts and blank grids are not tables of text.
+  if (cells.flat().filter((c) => c.length).length < 2) return null
+
+  const rows = cells.map((row, r) => {
+    const mid = (grid.ys[r] + grid.ys[r + 1]) / 2
+    const out = []
+    row.forEach((content, c) => {
+      // No line between two cells in this row: they are one wide cell.
+      const divided = c === 0 || grid.dividers.some((d) => Math.abs(d.x - grid.xs[c]) <= 6 && d.y0 <= mid && d.y1 >= mid)
+      if (divided) out.push({ span: 1, items: [...content] })
+      else {
+        out[out.length - 1].span++
+        out[out.length - 1].items.push(...content)
+      }
+    })
+    return out
+  })
+  const header = rows[0].some((c) => c.items.length) && rows[0].every((c) => c.items.every((i) => i.bold))
+  const html = rows
+    .map((row, r) => {
+      const tag = r === 0 && header ? 'th' : 'td'
+      return `<tr>${row
+        .map((c) => `<${tag}${c.span > 1 ? ` colspan="${c.span}"` : ''}>${linesToHtml(itemsToLines(c.items), { plain: true }) || '<p></p>'}</${tag}>`)
+        .join('')}</tr>`
+    })
+    .join('')
+  return { html: `<table>${html}</table>`, rest }
+}
+
+/**
+ * Builds HTML for one block of lines.
+ * opts.ocr: text was read by OCR, so sizes are less exact. opts.body/frame: text size and
+ * margins of the page or column the block sits in. opts.plain: no headings (table cells).
+ */
+function linesToHtml(rawLines, { ocr = false, body: pageBody, frame, plain = false } = {}) {
+  const lines = rawLines.filter((l) => lineText(l).trim())
   if (!lines.length) return ''
 
-  const body = weightedMedian(lines.map((l) => [l.size, lineText(l).length])) || 12
+  const body = pageBody || bodySize(lines)
   const bodyLines = lines.filter((l) => Math.abs(l.size - body) < body * 0.2)
-  const left = Math.min(...(bodyLines.length ? bodyLines : lines).map((l) => l.x0))
-  const right = Math.max(...(bodyLines.length ? bodyLines : lines).map((l) => l.x1))
+  const left = frame?.left ?? Math.min(...(bodyLines.length ? bodyLines : lines).map((l) => l.x0))
+  const right = frame?.right ?? Math.max(...(bodyLines.length ? bodyLines : lines).map((l) => l.x1))
   const span = Math.max(1, right - left)
 
   const gaps = []
@@ -202,7 +282,7 @@ export function linesToHtml(rawLines, { ocr = false } = {}) {
   const typicalGap = median(gaps) || 1.25
 
   const headingLevel = (size, text, runs) => {
-    if (text.length > 160) return 0
+    if (plain || text.length > 160) return 0
     // never promote text the OCR wasn't sure about
     const unsure = runs ? runs.filter((r) => r.mark).reduce((n, r) => n + r.text.length, 0) : 0
     if (unsure > text.length * 0.4) return 0

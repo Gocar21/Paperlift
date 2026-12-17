@@ -111,7 +111,12 @@ export default function App() {
         ? { label: 'Undo', run: () => setDoc({ title: previous.title, html: previous.html, version: Date.now() }) }
         : undefined
       if (!result.html?.replace(/<[^>]+>/g, '').trim())
-        showToast('No text was found. If this is a photo, try “Clean up as a scan” first, or check the OCR language.', { tone: 'warn', action: undo })
+        showToast(
+          result.ocrPages
+            ? 'No text was found. Try “Clean up as a scan first”, or check the OCR language.'
+            : 'This file has no text in it.',
+          { tone: 'warn', action: undo },
+        )
       else if (result.note) showToast(result.note, { tone: 'warn', action: undo, sticky: true })
       else if (result.uncertain > 0)
         showToast(
@@ -143,7 +148,7 @@ export default function App() {
           import('@tiptap/react'),
           import('./lib/extensions.js'),
         ])
-        const r = await importFile(file, { onProgress: report, signal, forceOcr })
+        const r = await importFile(file, { onProgress: report, signal, forceOcr, toFile: true })
         check()
         report({ label: 'Building Word file', progress: null, detail: undefined })
         const json = generateJSON(r.html || '<p></p>', buildExtensions())
@@ -156,10 +161,11 @@ export default function App() {
         showToast(`Saved “${safeFileName(baseName(file.name))}.docx” to your downloads.${ok.note ? ` ${ok.note}` : ''}`, {
           tone: ok.note ? 'warn' : 'success',
           sticky: Boolean(ok.note),
-          action: { label: 'Open in editor', run: () => openInEditor(ok) },
+          // Spreadsheets are read again: the editor can hold less than a file can.
+          action: { label: 'Open in editor', run: () => (['xlsx', 'csv'].includes(fileKind(file)) ? convertToEditor(file) : openInEditor(ok)) },
         })
     },
-    [runTask, showToast, openInEditor],
+    [runTask, showToast, openInEditor, convertToEditor],
   )
 
   const openFill = useCallback(

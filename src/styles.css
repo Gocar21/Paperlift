@@ -910,6 +910,10 @@ main {
 .doc-content img.ProseMirror-selectednode {
   outline: 2px solid var(--accent);
 }
+/* Wide tables scroll sideways instead of squeezing their columns. */
+.doc-content .tableWrapper {
+  overflow-x: auto;
+}
 .doc-content table {
   border-collapse: collapse;
   width: 100%;
@@ -2142,6 +2146,12 @@ main {
 @media print {
   @page {
     margin: 2.54cm;
+  }
+  .doc-content .tableWrapper {
+    overflow: visible;
+  }
+  .doc-content table {
+    min-width: 0 !important;
   }
   body {
     background: #fff;
