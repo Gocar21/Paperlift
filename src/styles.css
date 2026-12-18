@@ -566,6 +566,19 @@ main {
 .privacy svg {
   color: var(--success);
 }
+.guide-link {
+  margin-top: 8px;
+  font-size: 14px;
+}
+.guide-link a {
+  display: inline-block;
+  padding: 4px 0;
+  color: var(--text-muted);
+  text-underline-offset: 3px;
+}
+.guide-link a:hover {
+  color: var(--text);
+}
 
 /* ---------- Empty views ---------- */
 .empty-view {

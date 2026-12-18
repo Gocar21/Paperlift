@@ -3,6 +3,15 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "description": "Edit, convert, scan and fill documents in the browser",
+  "homepage": "https://paperlift-theta.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gocar21/Paperlift.git"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "assets": "node scripts/copy-pdfjs-assets.mjs",
     "predev": "npm run assets",

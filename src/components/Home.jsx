@@ -79,6 +79,11 @@ export default function Home({ onPick, onScan, draft, onContinue }) {
         <ShieldCheck size={16} aria-hidden="true" />
         Your files never leave this device. Everything runs in your browser.
       </p>
+      <p className="guide-link">
+        <a href="https://github.com/Gocar21/Paperlift#how-to-use-it" target="_blank" rel="noreferrer">
+          How to use Paperlift
+        </a>
+      </p>
     </div>
   )
 }

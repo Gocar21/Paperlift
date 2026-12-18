@@ -1,5 +1,7 @@
-import * as pdfjs from 'pdfjs-dist'
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
+import './polyfills.js'
+// The legacy build: the default one only runs in browsers released in the last few months.
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
+import workerUrl from './pdfWorker.js?worker&url'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
