@@ -348,10 +348,25 @@ export default function EditorView({ doc, setDoc, apiRef, onOpen, showToast, run
     }
   }, [editor, apiRef])
 
+  // Closing the tab right after typing must not lose the last words.
+  const unsaved = useRef(null)
+  useEffect(() => {
+    const flush = () => unsaved.current?.()
+    const onHide = () => document.visibilityState === 'hidden' && flush()
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+  }, [])
+
   function scheduleSave(e) {
     setSaveState('saving')
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => {
+    const save = () => {
+      clearTimeout(saveTimer.current)
+      unsaved.current = null
       try {
         localStorage.setItem(draftKey, JSON.stringify({ title: titleRef.current, html: e.getHTML(), savedAt: Date.now() }))
         setSaveState('saved')
@@ -359,7 +374,9 @@ export default function EditorView({ doc, setDoc, apiRef, onOpen, showToast, run
         setSaveState('toolarge')
       }
       setHighlights(countHighlights(e.getJSON()))
-    }, 600)
+    }
+    unsaved.current = save
+    saveTimer.current = setTimeout(save, 600)
   }
 
   useEffect(() => {
@@ -391,8 +408,12 @@ export default function EditorView({ doc, setDoc, apiRef, onOpen, showToast, run
     e.preventDefault()
     const url = linkUrl.trim()
     const chain = editor.chain().focus().extendMarkRange('link')
+    const href = /^(https?:|mailto:|tel:|#|\/)/i.test(url) ? url : /^[^\s/@]+@[^\s/@]+$/.test(url) ? `mailto:${url}` : `https://${url}`
     if (!url) chain.unsetLink().run()
-    else chain.setLink({ href: /^(https?:|mailto:|tel:|#|\/)/i.test(url) ? url : `https://${url}` }).run()
+    // nothing selected: put the address itself in the text
+    else if (editor.state.selection.empty && !editor.isActive('link'))
+      chain.insertContent({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href } }] }).run()
+    else chain.setLink({ href }).run()
     setLinkOpen(false)
   }
 
@@ -529,7 +550,7 @@ export default function EditorView({ doc, setDoc, apiRef, onOpen, showToast, run
           <label htmlFor="link-url">Link address</label>
           <input
             id="link-url"
-            type="url"
+            type="text"
             inputMode="url"
             autoFocus
             placeholder="https://example.com…"

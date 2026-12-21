@@ -40,9 +40,13 @@ async function imageInfo(src) {
     type = 'png'
   }
   bitmap.close?.()
-  const scale = Math.min(1, 620 / width)
+  const scale = Math.min(1, 620 / width, 840 / height)
   return { data, type, width: Math.round(width * scale), height: Math.round(height * scale) }
 }
+
+/** Control characters (some PDFs contain them) make Word refuse the file. */
+// eslint-disable-next-line no-control-regex
+const xmlSafe = (s) => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
 
 function walk(node, fn) {
   fn(node)
@@ -72,6 +76,8 @@ export async function toDocx(json, { title = 'Document' } = {}) {
   const HEADING = { 1: HeadingLevel.HEADING_1, 2: HeadingLevel.HEADING_2, 3: HeadingLevel.HEADING_3, 4: HeadingLevel.HEADING_4, 5: HeadingLevel.HEADING_5, 6: HeadingLevel.HEADING_6 }
   const ALIGN = { left: AlignmentType.LEFT, center: AlignmentType.CENTER, right: AlignmentType.RIGHT, justify: AlignmentType.JUSTIFIED }
   let instance = 0
+  const starts = new Set([1])
+  walk(json, (n) => n.type === 'orderedList' && starts.add(n.attrs?.start || 1))
 
   const runProps = (marks = []) => {
     const p = {}
@@ -104,8 +110,8 @@ export async function toDocx(json, { title = 'Document' } = {}) {
         const props = { ...extra, ...runProps(n.marks) }
         const link = n.marks?.find((m) => m.type === 'link')
         if (link?.attrs?.href)
-          out.push(new ExternalHyperlink({ link: link.attrs.href, children: [new TextRun({ text: n.text, ...props, style: 'Hyperlink' })] }))
-        else out.push(new TextRun({ text: n.text, ...props }))
+          out.push(new ExternalHyperlink({ link: link.attrs.href, children: [new TextRun({ text: xmlSafe(n.text), ...props, style: 'Hyperlink' })] }))
+        else out.push(new TextRun({ text: xmlSafe(n.text), ...props }))
       } else if (n.type === 'hardBreak') out.push(new TextRun({ text: '', break: 1 }))
       else if (n.type === 'image') {
         const img = images.get(n.attrs?.src)
@@ -125,11 +131,11 @@ export async function toDocx(json, { title = 'Document' } = {}) {
           out.push(new Paragraph({ alignment: align(n), children: inlines(n.content, ctx.run), ...(ctx.para || {}) }))
           break
         case 'heading':
-          out.push(new Paragraph({ heading: HEADING[n.attrs?.level || 1], alignment: align(n), children: inlines(n.content), ...(ctx.para || {}) }))
+          out.push(new Paragraph({ heading: HEADING[n.attrs?.level || 1], alignment: align(n), children: inlines(n.content, ctx.run), ...(ctx.para || {}) }))
           break
         case 'bulletList':
         case 'orderedList':
-          out.push(...list(n, (ctx.level ?? -1) + 1))
+          out.push(...list(n, (ctx.level ?? -1) + 1, ctx.run))
           break
         case 'blockquote':
           out.push(
@@ -145,7 +151,7 @@ export async function toDocx(json, { title = 'Document' } = {}) {
           out.push(
             new Paragraph({
               shading: { type: ShadingType.CLEAR, color: 'auto', fill: 'F3F3F3' },
-              children: text.split('\n').map((line, i) => new TextRun({ text: line, font: 'Consolas', size: 20, break: i ? 1 : 0 })),
+              children: text.split('\n').map((line, i) => new TextRun({ text: xmlSafe(line), font: 'Consolas', size: 20, break: i ? 1 : 0 })),
             }),
           )
           break
@@ -169,7 +175,7 @@ export async function toDocx(json, { title = 'Document' } = {}) {
     return out
   }
 
-  const list = (node, level) => {
+  const list = (node, level, run) => {
     const ordered = node.type === 'orderedList'
     const inst = ordered ? ++instance : 0
     const out = []
@@ -177,21 +183,21 @@ export async function toDocx(json, { title = 'Document' } = {}) {
       let first = true
       for (const child of item.content || []) {
         if (child.type === 'bulletList' || child.type === 'orderedList') {
-          out.push(...list(child, Math.min(8, level + 1)))
+          out.push(...list(child, Math.min(8, level + 1), run))
           continue
         }
         if (child.type === 'paragraph' || child.type === 'heading') {
           out.push(
             new Paragraph({
               alignment: align(child),
-              children: inlines(child.content),
+              children: inlines(child.content, run),
               ...(first
-                ? { numbering: { reference: ordered ? 'pl-numbers' : 'pl-bullets', level: Math.min(8, level), ...(ordered ? { instance: inst } : {}) } }
+                ? { numbering: { reference: ordered ? `pl-numbers-${node.attrs?.start || 1}` : 'pl-bullets', level: Math.min(8, level), ...(ordered ? { instance: inst } : {}) } }
                 : { indent: { left: 720 * (level + 1) } }),
             }),
           )
           first = false
-        } else out.push(...blocks([child], { level }))
+        } else out.push(...blocks([child], { level, run }))
       }
     }
     return out
@@ -202,7 +208,7 @@ export async function toDocx(json, { title = 'Document' } = {}) {
       (row) =>
         new TableRow({
           children: (row.content || []).map((cell) => {
-            const kids = blocks(cell.content)
+            const kids = blocks(cell.content, cell.type === 'tableHeader' ? { run: { bold: true } } : {})
             return new TableCell({
               columnSpan: cell.attrs?.colspan > 1 ? cell.attrs.colspan : undefined,
               rowSpan: cell.attrs?.rowspan > 1 ? cell.attrs.rowspan : undefined,
@@ -215,9 +221,10 @@ export async function toDocx(json, { title = 'Document' } = {}) {
     return new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows })
   }
 
-  const levels = (ordered) =>
+  const levels = (ordered, start = 1) =>
     Array.from({ length: 9 }, (_, l) => ({
       level: l,
+      start: l ? 1 : start,
       format: ordered ? [LevelFormat.DECIMAL, LevelFormat.LOWER_LETTER, LevelFormat.LOWER_ROMAN][l % 3] : LevelFormat.BULLET,
       text: ordered ? `%${l + 1}.` : ['•', '◦', '▪'][l % 3],
       alignment: AlignmentType.LEFT,
@@ -239,13 +246,13 @@ export async function toDocx(json, { title = 'Document' } = {}) {
 
   const children = blocks(json.content)
   const doc = new Document({
-    title,
+    title: xmlSafe(title),
     creator: 'Paperlift',
     styles: { default: { document: { run: { font: 'Calibri', size: 22 }, paragraph: { spacing: { after: 100, line: 276 } } } } },
     numbering: {
       config: [
         { reference: 'pl-bullets', levels: levels(false) },
-        { reference: 'pl-numbers', levels: levels(true) },
+        ...[...starts].map((start) => ({ reference: `pl-numbers-${start}`, levels: levels(true, start) })),
       ],
     },
     sections: [
@@ -318,7 +325,7 @@ export function toMarkdown(json) {
 }
 
 export function toHtmlFile(html, title) {
-  const esc = String(title).replace(/</g, '&lt;')
+  const esc = String(title).replace(/&/g, '&amp;').replace(/</g, '&lt;')
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc}</title>

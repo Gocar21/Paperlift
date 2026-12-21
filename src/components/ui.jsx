@@ -20,6 +20,12 @@ export function Modal({ open, onClose, title, description, children, footer, siz
         e.preventDefault()
         onClose?.()
       }}
+      onClose={() => {
+        // Browsers force a dialog shut on a second Esc: keep the app in step.
+        if (!open) return
+        if (onClose) onClose()
+        else ref.current?.showModal()
+      }}
       onClick={(e) => {
         if (e.target === ref.current) onClose?.()
       }}

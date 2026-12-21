@@ -2,6 +2,7 @@
 // (from a CDN) and are cached by the browser; the images never leave the device.
 import { createWorker } from 'tesseract.js'
 
+import { CancelledError } from './files.js'
 import { getOcrLang } from './ocrLang.js'
 export { OCR_LANGS, getOcrLang, setOcrLang } from './ocrLang.js'
 
@@ -57,7 +58,10 @@ export async function recognize(canvas, onProgress) {
     if (label) onProgress({ label, progress: typeof m.progress === 'number' ? m.progress : null })
   }
   try {
-    const worker = await getWorker()
+    const started = getWorker()
+    const job = workerPromise
+    const worker = await started
+    if (job !== workerPromise) throw new CancelledError() // stopped while the engine was loading
     const { data } = await worker.recognize(canvas, {}, { text: true, blocks: true })
     return data
   } finally {

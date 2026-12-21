@@ -57,7 +57,7 @@ If a blank wasn't found, use **Add text**, **Add checkmark** or **Add signature*
 | Word (`.docx`), OpenDocument (`.odt`) | Text, headings, bold and italic, lists, tables |
 | Excel (`.xlsx`), CSV | Values as displayed (dates, percentages, currency), one table per sheet |
 | PowerPoint (`.pptx`) | The text of each slide |
-| RTF | Text and tables, without character formatting |
+| RTF | Text, tables, bold, italic and underline |
 | HTML, Markdown, plain text | Everything the editor supports |
 
 Scans can be read in English, Filipino, Spanish, French, German, Portuguese, Italian, Dutch, Indonesian, Vietnamese, Simplified Chinese, Japanese and Korean. Pick the language when you open the file.
@@ -68,7 +68,8 @@ Scans can be read in English, Filipino, Spanish, French, German, Portuguese, Ita
 | --- | --- |
 | The text from a scan is wrong | Check that the right language is selected. Use a sharper, brighter photo, and **Clean up as a scan first**. |
 | A PDF opens with missing or strange text | Open it again and tick **Read every page as a scan (OCR)**. |
-| "This PDF is password-protected" | Save a copy without the password, then open that. |
+| "This PDF needs a password" | Type the password to open it. Nothing is sent anywhere. |
+| A filled copy-protected PDF can't be edited or searched | Protected PDFs are saved as page images with your answers on top. |
 | The camera doesn't start | Allow the camera for this site in your browser's settings, or use **Upload photos**. |
 | A `.doc`, `.xls` or `.ppt` file won't open | Save it as `.docx`, `.xlsx`, `.pptx` or PDF first. |
 | An iPhone photo (HEIC) won't open | Save or share it as JPEG first. |

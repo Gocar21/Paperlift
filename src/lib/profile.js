@@ -81,6 +81,14 @@ export function saveSignature(dataUrl) {
   }
 }
 
+export function forgetSignature() {
+  try {
+    localStorage.removeItem(SIG_KEY)
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 function age(birth) {
   const d = new Date(birth)
   if (Number.isNaN(d.getTime())) return ''

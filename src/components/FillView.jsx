@@ -91,6 +91,7 @@ function FieldBox({ f, page, selected, onSelect, onChange, onRemove, onSign, aut
         aria-checked={!!f.value}
         aria-label={label}
         className="fb-check"
+        disabled={f.readOnly}
         onFocus={() => onSelect(f.id)}
         onClick={() => onChange(f.id, { value: f.value ? '' : f.source === 'manual-x' ? 'x' : '1' })}
       >
@@ -200,9 +201,15 @@ export default function FillView({ fill, setFill, onOpen, profile, onEditProfile
   const changeValue = useCallback(
     (id, patch) => {
       const f = fieldsRef.current?.find((x) => x.id === id)
-      if (f?.radio && patch.value) {
-        // only one radio button per group
-        updateFields((fs) => fs.map((x) => (x.acroName === f.acroName && x.radio ? { ...x, value: x.id === id ? '1' : '' } : x)))
+      if (f?.acroName && 'value' in patch) {
+        // Boxes that share a name are one field: the same text, or one choice out of several.
+        updateFields((fs) =>
+          fs.map((x) => {
+            if (x.acroName !== f.acroName) return x
+            if (x.type !== 'check') return { ...x, value: patch.value }
+            return { ...x, value: x.exportValue === f.exportValue ? patch.value : '' }
+          }),
+        )
       } else changeField(id, patch)
     },
     [changeField, updateFields],
@@ -338,6 +345,7 @@ export default function FillView({ fill, setFill, onOpen, profile, onEditProfile
     if (!bytes) return
     const name = `${safeFileName(fill.name)}-filled.pdf`
     download(new Blob([bytes], { type: 'application/pdf' }), name)
+    setFill((d) => (d ? { ...d, savedFields: fill.fields } : d))
     showToast(`Saved “${name}” to your downloads.`, { tone: 'success' })
   }
 

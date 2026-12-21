@@ -6,13 +6,24 @@ import FillView from './components/FillView.jsx'
 import ScanView from './components/ScanView.jsx'
 import ImportDialog from './components/ImportDialog.jsx'
 import ProfileDialog from './components/ProfileDialog.jsx'
+import PasswordDialog from './components/PasswordDialog.jsx'
 import { ProgressDialog, Toast } from './components/ui.jsx'
 import { ACCEPT, CancelledError, baseName, download, fileKind, fileToCanvas, safeFileName } from './lib/files.js'
 import { loadProfile } from './lib/profile.js'
+import { setPasswordPrompt } from './lib/password.js'
 import { loadFillFromFile, loadFillFromCanvases } from './lib/fillLoad.js'
 
 const ROUTES = ['home', 'edit', 'fill', 'scan']
 const DRAFT_KEY = 'paperlift.draft'
+
+/** After an update, a tab that was already open asks for files that no longer exist. */
+function friendlyError(err) {
+  if (/dynamically imported module|importing a module script|preload CSS/i.test(err?.message || ''))
+    return navigator.onLine
+      ? 'Paperlift was updated. Save your work, reload the page and try again.'
+      : 'You’re offline. Connect to the internet and try again.'
+  return err?.message || 'Something went wrong. Please try again.'
+}
 
 function readRoute() {
   const r = location.hash.replace(/^#\/?/, '')
@@ -40,7 +51,10 @@ export default function App() {
   const [profile, setProfile] = useState(loadProfile)
   const [profileOpen, setProfileOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
+  const [password, setPassword] = useState(null)
+  const [startCamera, setStartCamera] = useState(false)
   const signalRef = useRef(null)
+  const taskRef = useRef(0)
   const fileInput = useRef(null)
   const editorApi = useRef(null)
 
@@ -55,6 +69,32 @@ export default function App() {
     document.title = titles[route]
   }, [route, doc.title, fill?.name])
 
+  useEffect(() => {
+    setPasswordPrompt((info) => new Promise((resolve) => setPassword({ ...info, resolve })))
+    return () => setPasswordPrompt(null)
+  }, [])
+
+  // Page images are kept as object URLs: release the previous form's once a new one is open.
+  const shownPages = useRef(null)
+  const fillPages = fill?.pages
+  useEffect(() => {
+    const old = shownPages.current
+    if (old && old !== fillPages) old.forEach((p) => URL.revokeObjectURL(p.url))
+    shownPages.current = fillPages
+  }, [fillPages])
+
+  // Unlike the editor, forms and scans are not saved in the browser: warn before they are lost.
+  const unsavedWork = scanPages.length > 0 || (!!fill && fill.fields !== fill.savedFields)
+  useEffect(() => {
+    if (!unsavedWork) return
+    const warn = (e) => {
+      e.preventDefault()
+      e.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsavedWork])
+
   const navigate = useCallback((r) => {
     if (readRoute() !== r) location.hash = `/${r}`
     window.scrollTo(0, 0)
@@ -63,12 +103,14 @@ export default function App() {
   const showToast = useCallback((message, opts = {}) => {
     setToastState({ id: Date.now(), message, ...opts })
   }, [])
+  const cameraStarted = useCallback(() => setStartCamera(false), [])
   const closeToast = useCallback(() => setToastState(null), [])
 
   /** Runs a long job with a progress dialog, cancel support and friendly errors. */
   const runTask = useCallback(
     async (title, fn, { cancellable = true } = {}) => {
       const signal = { cancelled: false }
+      const id = ++taskRef.current // a stopped job may still be winding down when the next one starts
       signalRef.current = cancellable ? signal : null
       setTask({ title, label: 'Starting…', progress: null })
       const report = (p) => {
@@ -79,15 +121,18 @@ export default function App() {
           if (signal.cancelled) throw new CancelledError()
         } })
       } catch (err) {
-        if (err instanceof CancelledError || signal.cancelled) showToast('Stopped. Nothing was changed.')
+        if (signal.cancelled) return undefined // cancelTask already said so
+        if (err instanceof CancelledError) showToast('Stopped. Nothing was changed.')
         else {
           console.error(err)
-          showToast(err?.message || 'Something went wrong. Please try again.', { tone: 'error' })
+          showToast(friendlyError(err), { tone: 'error' })
         }
         return undefined
       } finally {
-        signalRef.current = null
-        setTask(null)
+        if (taskRef.current === id) {
+          signalRef.current = null
+          setTask(null)
+        }
       }
     },
     [showToast],
@@ -95,10 +140,17 @@ export default function App() {
 
   const cancelTask = useCallback(async () => {
     if (signalRef.current) signalRef.current.cancelled = true
-    const { cancelOcr } = await import('./lib/ocr.js')
-    cancelOcr()
+    signalRef.current = null
+    taskRef.current++
     setTask(null)
-  }, [])
+    showToast('Stopped. Nothing was changed.')
+    try {
+      const { cancelOcr } = await import('./lib/ocr.js')
+      cancelOcr()
+    } catch {
+      /* text recognition was never loaded */
+    }
+  }, [showToast])
 
   // ---------- open in editor ----------
   const openInEditor = useCallback(
@@ -130,10 +182,12 @@ export default function App() {
 
   const convertToEditor = useCallback(
     async (file, { forceOcr } = {}) => {
-      const { importFile } = await import('./lib/convert.js')
-      const r = await runTask(fileKind(file) === 'image' || forceOcr ? 'Reading your document' : 'Making it editable', ({ report, signal }) =>
-        importFile(file, { onProgress: report, signal, forceOcr }),
-      )
+      const r = await runTask(fileKind(file) === 'image' || forceOcr ? 'Reading your document' : 'Making it editable', async ({ report, signal, check }) => {
+        const { importFile } = await import('./lib/convert.js')
+        const result = await importFile(file, { onProgress: report, signal, forceOcr })
+        check()
+        return result
+      })
       if (r) openInEditor(r)
     },
     [runTask, openInEditor],
@@ -172,7 +226,7 @@ export default function App() {
     async (file) => {
       const doc = await runTask('Finding the blanks', ({ report, check }) => loadFillFromFile(file, { report, check }))
       if (doc) {
-        setFill(doc)
+        setFill({ ...doc, savedFields: doc.fields })
         navigate('fill')
         const n = doc.fields.length
         showToast(
@@ -234,9 +288,9 @@ export default function App() {
       if (!file) return
       const kind = fileKind(file)
       if (kind === 'legacy' || kind === 'unknown') {
-        import('./lib/convert.js').then(({ importFile }) =>
-          importFile(file).catch((err) => showToast(err.message, { tone: 'error' })),
-        )
+        import('./lib/convert.js')
+          .then(({ importFile }) => importFile(file))
+          .catch((err) => showToast(friendlyError(err), { tone: 'error' }))
         return
       }
       if (intent === 'fill' && !['pdf', 'image'].includes(kind)) {
@@ -287,7 +341,8 @@ export default function App() {
       const files = [...e.dataTransfer.files]
       if (!files.length) return
       const r = readRoute()
-      if (r === 'scan') startScanWith(files.filter((f) => fileKind(f) === 'image'))
+      const photos = files.filter((f) => fileKind(f) === 'image')
+      if (r === 'scan' && photos.length) startScanWith(photos)
       else openFile(files[0], r === 'fill' ? 'fill' : undefined)
     }
     window.addEventListener('dragenter', enter)
@@ -346,7 +401,10 @@ export default function App() {
         {route === 'home' && (
           <Home
             onPick={openPicker}
-            onScan={() => navigate('scan')}
+            onScan={() => {
+              setStartCamera(true)
+              navigate('scan')
+            }}
             draft={doc.html.replace(/<[^>]+>/g, '').trim() ? doc : null}
             onContinue={() => navigate('edit')}
           />
@@ -380,10 +438,14 @@ export default function App() {
             setPages={setScanPages}
             showToast={showToast}
             runTask={runTask}
+            startCamera={startCamera}
+            onCameraStarted={cameraStarted}
             onAddFiles={startScanWith}
             onEditable={async (canvases) => {
-              const { canvasesToHtml } = await import('./lib/convert.js')
-              const r = await runTask('Reading your scan', ({ report, check }) => canvasesToHtml(canvases, { report, check }))
+              const r = await runTask('Reading your scan', async ({ report, check }) => {
+                const { canvasesToHtml } = await import('./lib/convert.js')
+                return canvasesToHtml(canvases, { report, check })
+              })
               if (r) openInEditor({ ...r, title: 'Scanned document' })
             }}
             onFill={(canvases) => fillFromScans(canvases, 'Scanned form')}
@@ -425,6 +487,7 @@ export default function App() {
         }}
       />
       <ProgressDialog task={task} onCancel={signalRef.current ? cancelTask : undefined} />
+      <PasswordDialog request={password} onDone={() => setPassword(null)} />
       <Toast toast={toast} onClose={closeToast} />
     </div>
   )

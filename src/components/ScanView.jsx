@@ -167,9 +167,24 @@ function CornerEditor({ page, onQuad }) {
   )
 }
 
-export default function ScanView({ pages, setPages, showToast, runTask, onAddFiles, onEditable, onFill }) {
+export default function ScanView(props) {
+  const [camera, setCamera] = useState(props.startCamera)
+  const { startCamera, onCameraStarted, setPages } = props
+  useEffect(() => {
+    if (startCamera) onCameraStarted()
+  }, [startCamera, onCameraStarted])
+
+  // The camera lives outside the page layout, which changes after the first capture: it must keep running.
+  return (
+    <>
+      <ScanPages {...props} openCamera={() => setCamera(true)} />
+      <CameraDialog open={camera} onClose={() => setCamera(false)} onCapture={(canvas) => setPages((ps) => [...ps, makeScanPage(canvas)])} />
+    </>
+  )
+}
+
+function ScanPages({ pages, setPages, showToast, runTask, openCamera, onAddFiles, onEditable, onFill }) {
   const [current, setCurrent] = useState(0)
-  const [camera, setCamera] = useState(false)
   const [preview, setPreview] = useState('')
   const [view, setView] = useState('crop')
   const fileRef = useRef(null)
@@ -202,11 +217,6 @@ export default function ScanView({ pages, setPages, showToast, runTask, onAddFil
     if (pages.length > prevCount.current) setCurrent(pages.length - 1)
     prevCount.current = pages.length
   }, [pages.length])
-
-  const addCapture = (canvas) => {
-    const p = makeScanPage(canvas)
-    setPages((ps) => [...ps, p])
-  }
 
   const processAll = async () => {
     const out = []
@@ -263,7 +273,7 @@ export default function ScanView({ pages, setPages, showToast, runTask, onAddFil
             it editable, fill it out, or save it as a PDF.
           </p>
           <div className="empty-actions">
-            <button className="btn btn-primary btn-lg" onClick={() => setCamera(true)}>
+            <button className="btn btn-primary btn-lg" onClick={openCamera}>
               <Camera size={18} />
               Use camera
             </button>
@@ -275,7 +285,6 @@ export default function ScanView({ pages, setPages, showToast, runTask, onAddFil
           <p className="subtle small">On a phone, “Upload photos” can also open your camera.</p>
         </div>
         <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { onAddFiles([...e.target.files]); e.target.value = '' }} />
-        <CameraDialog open={camera} onClose={() => setCamera(false)} onCapture={addCapture} />
       </div>
     )
   }
@@ -290,7 +299,7 @@ export default function ScanView({ pages, setPages, showToast, runTask, onAddFil
           </span>
         </div>
         <div className="scan-head-actions">
-          <button className="btn" onClick={() => setCamera(true)}>
+          <button className="btn" onClick={openCamera}>
             <Camera size={16} />
             <span className="hide-sm">Add with camera</span>
           </button>
@@ -399,7 +408,6 @@ export default function ScanView({ pages, setPages, showToast, runTask, onAddFil
       </div>
 
       <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { onAddFiles([...e.target.files]); e.target.value = '' }} />
-      <CameraDialog open={camera} onClose={() => setCamera(false)} onCapture={addCapture} />
     </div>
   )
 }

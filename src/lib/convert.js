@@ -1,5 +1,5 @@
 // Imports any supported file and returns editable HTML for the editor.
-import { baseName, escapeHtml, fileKind, fileToCanvas, CancelledError } from './files.js'
+import { baseName, escapeHtml, fileKind, fileToCanvas, readText, CancelledError } from './files.js'
 import { pageToHtml, ocrToItems, injectMarks } from './layout.js'
 import { formatCode, formatNumber } from './excelFormat.js'
 
@@ -45,17 +45,17 @@ export async function importFile(file, opts = {}) {
     case 'xlsx':
       return { title, ...(await xlsxToHtml(file, report, limit)) }
     case 'rtf':
-      return { title, html: rtfToHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, html: rtfToHtml(await readText(file)), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'markdown': {
       const { marked } = await import('marked')
-      return { title, html: await marked.parse(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, html: await marked.parse(await readText(file)), uncertain: 0, ocrPages: 0, pages: 1 }
     }
     case 'html':
-      return { title, html: cleanHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, html: cleanHtml(await readText(file)), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'csv':
-      return { title, ...csvToHtml(await file.text(), limit), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, ...csvToHtml(await readText(file), limit), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'text':
-      return { title, html: textToHtml(await file.text()), uncertain: 0, ocrPages: 0, pages: 1 }
+      return { title, html: textToHtml(await readText(file)), uncertain: 0, ocrPages: 0, pages: 1 }
     case 'legacy':
       throw new Error(
         'Old Office formats (.doc, .xls, .ppt) can’t be opened in the browser. Save the file as .docx or PDF and open that instead.',
@@ -69,7 +69,7 @@ export async function importFile(file, opts = {}) {
 
 /** Text-layer PDFs are rebuilt from their text; scanned pages are read with OCR. */
 export async function pdfToHtml(bytes, { report, check, forceOcr = false }) {
-  const { openPdf, getTextItems, countChars, renderPage } = await import('./pdf.js')
+  const { openPdf, getTextItems, getAnswerItems, countChars, renderPage, safeScale } = await import('./pdf.js')
   report({ label: 'Opening PDF', progress: null })
   const pdf = await openPdf(bytes)
   const parts = []
@@ -82,28 +82,33 @@ export async function pdfToHtml(bytes, { report, check, forceOcr = false }) {
       const detail = pdf.numPages > 1 ? `Page ${i} of ${pdf.numPages}` : undefined
       report({ label: 'Reading text', detail, progress: (i - 1) / pdf.numPages })
       const { items } = await getTextItems(page)
+      items.push(...(await getAnswerItems(page)))
       const chars = countChars(items)
       if (!forceOcr && chars >= 25) {
         let all = items
         let tables = []
+        let scale = 2
         // Look at the page itself for tables, drawn blanks and checkboxes. Very long PDFs
         // only get this for short pages, which are the likely forms.
         if (chars < 4000 || pdf.numPages <= 40) {
           try {
             const { findMarks } = await import('./fields.js')
-            const { canvas } = await renderPage(page, 2)
+            const S = safeScale(page, 2)
+            const { canvas } = await renderPage(page, S)
             const sizes = items.map((it) => it.size).sort((a, b) => a - b)
-            const marks = findMarks(canvas, (sizes[sizes.length >> 1] || 11) * 2)
-            all = injectMarks(items, marks, 2)
+            const marks = findMarks(canvas, (sizes[sizes.length >> 1] || 11) * S)
+            canvas.width = 0 // free the memory now
+            all = injectMarks(items, marks, S)
             tables = marks.tables
+            scale = S
           } catch {
             /* plain text is fine */
           }
         }
-        parts.push(pageToHtml(all, { tables, scale: 2 }))
+        parts.push(pageToHtml(all, { tables, scale }))
       } else {
         // Scanned page: render at ~216 dpi and read it.
-        const { canvas } = await renderPage(page, 3)
+        const { canvas } = await renderPage(page, safeScale(page, 3))
         check()
         const r = await ocrCanvas(canvas, (p) =>
           report({
@@ -112,6 +117,7 @@ export async function pdfToHtml(bytes, { report, check, forceOcr = false }) {
             progress: p.label === 'Reading text' && p.progress != null ? (i - 1 + p.progress) / pdf.numPages : null,
           }),
         )
+        canvas.width = 0
         if (!r.html && chars > 0) parts.push(pageToHtml(items))
         else parts.push(r.html)
         uncertain += r.uncertain
@@ -422,7 +428,7 @@ const ROW_START = '\uE002'
 
 /** RTF → paragraphs and tables (character formatting is not kept). */
 export function rtfToHtml(rtf) {
-  return rtfToText(rtf)
+  const html = rtfToText(rtf)
     .split(/((?:\uE002[^\uE001]*\uE001\s*)+)/)
     .map((part) => {
       if (part[0] !== ROW_START) return part.trim() ? textToHtml(part.replace(/[\uE000-\uE002]/g, ' ')) : ''
@@ -431,33 +437,68 @@ export function rtfToHtml(rtf) {
         .map((r) => `<tr>${r.replace(/^\s*\uE002/, '').split(CELL).slice(0, -1).map((c) => `<td>${textToHtml(c)}</td>`).join('')}</tr>`)
         .join('')}</table>`
     })
-    .join('') || '<p></p>'
+    .join('')
+  // Turn the style markers into tags, one text segment at a time so the tags always nest.
+  let style = 0
+  const styled = html.replace(/<[^>]+>|[^<]+/g, (part) => {
+    if (part[0] === '<') return part
+    return part
+      .split(/([\uE010-\uE017])/)
+      .map((t) => {
+        if (/^[\uE010-\uE017]$/.test(t)) {
+          style = t.charCodeAt(0) - STYLE_BASE
+          return ''
+        }
+        if (!t) return ''
+        let out = t
+        if (style & 4) out = `<u>${out}</u>`
+        if (style & 2) out = `<em>${out}</em>`
+        if (style & 1) out = `<strong>${out}</strong>`
+        return out
+      })
+      .join('')
+  })
+  return styled || '<p></p>'
 }
 
-/** Minimal RTF → plain text (keeps paragraphs, line breaks and table markers). */
+const STYLE_BASE = 0xe010 // + 1 bold, + 2 italic, + 4 underline
+
+/** Minimal RTF → plain text (keeps paragraphs, line breaks, and markers for tables and styles). */
 function rtfToText(rtf) {
-  const SKIP = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'header', 'footer', 'listtable', 'listoverridetable', 'generator', 'themedata', 'datastore', 'latentstyles', 'rsidtbl', 'xmlnstbl', 'mmathPr'])
+  const SKIP = new Set(['fonttbl', 'colortbl', 'stylesheet', 'info', 'pict', 'header', 'headerl', 'headerr', 'headerf', 'footer', 'footerl', 'footerr', 'footerf', 'listtable', 'listoverridetable', 'generator', 'themedata', 'datastore', 'latentstyles', 'rsidtbl', 'xmlnstbl', 'mmathPr'])
   let out = ''
   const stack = []
   let skip = false
   let ucSkip = 1
   let pendingSkip = 0
   let inRow = false
+  let style = 0
+  let shown = 0
+  const codePage = /\\ansicpg(125\d|874)\b/.exec(rtf)?.[1]
+  const decoder = new TextDecoder(codePage ? `windows-${codePage}` : 'windows-1252')
+  // Text only: a style marker goes right before the first character it applies to.
+  const put = (text) => {
+    if (style !== shown && text.trim()) {
+      out += String.fromCharCode(STYLE_BASE + style)
+      shown = style
+    }
+    out += text
+  }
   for (let i = 0; i < rtf.length; i++) {
     const ch = rtf[i]
     if (ch === '{') {
-      stack.push({ skip, ucSkip })
+      stack.push({ skip, ucSkip, style })
       continue
     }
     if (ch === '}') {
       const s = stack.pop()
-      if (s) ({ skip, ucSkip } = s)
+      if (s) ({ skip, ucSkip, style } = s)
       continue
     }
     if (ch === '\\') {
       const next = rtf[i + 1]
       if (next === '\\' || next === '{' || next === '}') {
-        if (!skip) out += next
+        if (!skip) put(next)
         i++
         continue
       }
@@ -469,7 +510,7 @@ function rtfToText(rtf) {
       if (next === "'") {
         const hex = rtf.substr(i + 2, 2)
         if (pendingSkip > 0) pendingSkip--
-        else if (!skip) out += new TextDecoder('windows-1252').decode(new Uint8Array([parseInt(hex, 16)]))
+        else if (!skip) put(decoder.decode(new Uint8Array([parseInt(hex, 16)])))
         i += 3
         continue
       }
@@ -496,9 +537,14 @@ function rtfToText(rtf) {
       } else if (word === 'nestcell') out += ' '
       else if (word === 'nestrow' || word === 'line') out += '\n'
       else if (word === 'tab') out += '\t'
+      else if (word === 'b') style = num === 0 ? style & ~1 : style | 1
+      else if (word === 'i') style = num === 0 ? style & ~2 : style | 2
+      else if (word === 'ul') style = num === 0 ? style & ~4 : style | 4
+      else if (word === 'ulnone') style &= ~4
+      else if (word === 'plain') style = 0
       else if (word === 'uc') ucSkip = num ?? 1
       else if (word === 'u' && num != null) {
-        out += String.fromCharCode(num < 0 ? num + 65536 : num)
+        put(String.fromCharCode(num < 0 ? num + 65536 : num))
         pendingSkip = ucSkip
       } else if (word === 'emdash') out += '—'
       else if (word === 'endash') out += '–'
@@ -514,7 +560,7 @@ function rtfToText(rtf) {
       pendingSkip--
       continue
     }
-    if (!skip) out += ch
+    if (!skip) put(ch)
   }
   return out.replace(/\n{3,}/g, '\n\n')
 }

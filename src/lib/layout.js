@@ -115,7 +115,9 @@ export function injectMarks(items, marks, scale = 1) {
     const box = { x0: b.x0 / scale, x1: b.x1 / scale, y0: b.y0 / scale, y1: b.y1 / scale }
     // a round letter inside a real word (the O in FORM) is not a checkbox
     const inWord = items.some((it) => {
-      if ((it.str.match(/[\p{L}\p{N}]/gu) || []).length < 4) return false
+      const letters = (it.str.match(/[\p{L}\p{N}]/gu) || []).length
+      // short words count too (the o in "for"), unless the box is most of it: then it was misread
+      if (letters < 4 && !(letters >= 2 && box.x1 - box.x0 < it.w * 0.55)) return false
       const ox = Math.min(it.x + it.w, box.x1) - Math.max(it.x, box.x0)
       return ox > (box.x1 - box.x0) * 0.5 && it.base > box.y0 && it.base - it.size < box.y1
     })
@@ -130,7 +132,7 @@ export function injectMarks(items, marks, scale = 1) {
     out.push({ str: '☐', x: box.x0, w: box.x1 - box.x0, base: box.y1 - (box.y1 - box.y0) * 0.1, size: body, bold: false, italic: false })
   }
   for (const r of marks.rules) {
-    const x0 = r.x0 / scale
+    let x0 = r.x0 / scale
     const x1 = r.x1 / scale
     const y = r.y0 / scale
     // already text there (typed underscores, underlined words)?
@@ -139,6 +141,10 @@ export function injectMarks(items, marks, scale = 1) {
       return ox > (x1 - x0) * 0.3 && it.base <= y + body * 0.4 && it.base > y - body * 1.2
     })
     if (covered) continue
+    // a short answer at the start of the line: the blank is what's left after it
+    for (const it of out)
+      if (it.x < x0 + body * 2 && it.x + it.w > x0 + body * 0.3 && it.base <= y + body * 0.4 && it.base > y - body * 1.2) x0 = it.x + it.w + body * 0.3
+    if (x1 - x0 < body) continue
     const n = Math.max(3, Math.min(80, Math.round((x1 - x0) / (body * 0.5))))
     out.push({ str: '_'.repeat(n), x: x0, w: x1 - x0, base: y - body * 0.05, size: body, bold: false, italic: false, blank: true })
   }

@@ -544,10 +544,13 @@ export async function pdfFormFields(page, viewport, pageIndex) {
         exportValue: a.buttonValue || a.exportValue || 'Yes',
         value: on ? '1' : '',
       })
+    } else if (a.fieldType === 'Sig') {
+      // Signed digitally already: leave it alone.
+      if (!a.fieldValue) out.push({ ...base, acroName: undefined, type: 'signature', value: '' })
     } else if (a.fieldType === 'Ch') {
       const options = (a.options || []).map((o) => ({ value: o.exportValue ?? o.displayValue, label: o.displayValue ?? o.exportValue }))
       const v = Array.isArray(a.fieldValue) ? a.fieldValue[0] : a.fieldValue
-      out.push({ ...base, type: 'choice', options, value: v || '', fontSize: Math.max(7, Math.min(11, h * 0.6)) })
+      out.push({ ...base, type: 'choice', options, value: options.find((o) => o.value === v || o.label === v)?.value ?? (v || ''), fontSize: Math.max(7, Math.min(11, h * 0.6)) })
     }
   }
   return out

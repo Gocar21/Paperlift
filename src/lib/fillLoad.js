@@ -20,6 +20,7 @@ function itemsToWords(items, S) {
   return out
 }
 
+/** Keeps a page as a compressed image: raw canvases of a long PDF would use up a phone's memory. */
 async function pageUrl(canvas) {
   return URL.createObjectURL(await canvasToBlob(canvas, 'image/jpeg', 0.9))
 }
@@ -40,7 +41,7 @@ export async function loadFillFromFile(file, { report, check }) {
   }
   if (kind !== 'pdf') throw new Error('Form filling works with PDFs and photos or scans of a form.')
 
-  const { openPdf, renderPage, getTextItems, countChars } = await import('./pdf.js')
+  const { openPdf, renderPage, getTextItems, countChars, safeScale } = await import('./pdf.js')
   report({ label: 'Opening PDF', progress: null })
   const bytes = await file.arrayBuffer()
   const pdf = await openPdf(bytes)
@@ -48,7 +49,6 @@ export async function loadFillFromFile(file, { report, check }) {
   const fields = []
   let scanned = 0
   let formFields = 0
-  const S = pdf.numPages > 12 ? 1.5 : 2
   try {
     for (let i = 1; i <= pdf.numPages; i++) {
       check()
@@ -56,6 +56,7 @@ export async function loadFillFromFile(file, { report, check }) {
       report({ label: 'Looking for blanks', detail, progress: (i - 1) / pdf.numPages })
       const page = await pdf.getPage(i)
       const viewport = page.getViewport({ scale: 1 })
+      const S = safeScale(page, pdf.numPages > 12 ? 1.5 : 2)
       const real = await pdfFormFields(page, viewport, i - 1)
       const { canvas } = await renderPage(page, S, { forms: real.length === 0 })
       if (real.length) {
@@ -85,7 +86,8 @@ export async function loadFillFromFile(file, { report, check }) {
         check()
         fields.push(...detectFields(canvas, words, S).map((f) => ({ ...f, page: i - 1 })))
       }
-      pages.push({ width: viewport.width, height: viewport.height, viewport, canvas, url: await pageUrl(canvas) })
+      pages.push({ width: viewport.width, height: viewport.height, viewport, url: await pageUrl(canvas) })
+      canvas.width = 0
       page.cleanup()
     }
   } finally {
@@ -107,7 +109,7 @@ export async function loadFillFromCanvases(canvases, name, { report, check }) {
     check()
     report({ label: 'Looking for blanks', detail, progress: null })
     fields.push(...detectFields(canvas, words, S).map((f) => ({ ...f, page: i })))
-    pages.push({ width: PAGE_W, height: canvas.height / S, canvas, url: await pageUrl(canvas) })
+    pages.push({ width: PAGE_W, height: canvas.height / S, url: await pageUrl(canvas) })
   }
   return { name: name || 'Form', kind: 'images', pages, fields, scanned: canvases.length, formFields: 0 }
 }

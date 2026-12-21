@@ -69,6 +69,18 @@ export function formatBytes(n) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`
 }
 
+/** Reads a text file in whatever encoding it uses: UTF-8, UTF-16 or older Windows text. */
+export async function readText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes)
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes)
+  }
+}
+
 /** Decodes any browser-supported image file into a canvas, honouring EXIF rotation. */
 export async function fileToCanvas(file, maxSide = 3200) {
   let bitmap

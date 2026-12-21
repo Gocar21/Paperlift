@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Modal } from './ui.jsx'
-import { loadSignature, saveSignature } from '../lib/profile.js'
+import { forgetSignature, loadSignature, saveSignature } from '../lib/profile.js'
 
 /** Trims transparent edges so the signature fills its box. */
 function trimmed(canvas) {
@@ -143,6 +143,15 @@ export default function SignatureDialog({ open, onClose, onSave }) {
           <img src={saved} alt="Your saved signature" />
           <button className="btn btn-sm" onClick={() => onSave(saved)}>
             Use saved signature
+          </button>
+          <button
+            className="btn btn-sm"
+            onClick={() => {
+              forgetSignature()
+              setSaved('')
+            }}
+          >
+            Forget it
           </button>
         </div>
       )}

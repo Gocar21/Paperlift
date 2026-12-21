@@ -2,6 +2,8 @@ import './polyfills.js'
 // The legacy build: the default one only runs in browsers released in the last few months.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerUrl from './pdfWorker.js?worker&url'
+import { CancelledError } from './files.js'
+import { askPassword } from './password.js'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -10,7 +12,7 @@ const ASSETS = `${import.meta.env.BASE_URL}pdfjs/`
 export { pdfjs }
 
 /** Opens a PDF. `bytes` is copied, so the caller's buffer stays usable (pdf.js transfers it). */
-export async function openPdf(bytes, password) {
+export async function openPdf(bytes) {
   const task = pdfjs.getDocument({
     data: new Uint8Array(bytes).slice(),
     cMapUrl: `${ASSETS}cmaps/`,
@@ -18,17 +20,27 @@ export async function openPdf(bytes, password) {
     standardFontDataUrl: `${ASSETS}standard_fonts/`,
     wasmUrl: `${ASSETS}wasm/`,
     iccUrl: `${ASSETS}iccs/`,
-    password,
   })
+  let gaveUp = false
+  task.onPassword = async (tryPassword, reason) => {
+    const password = await askPassword({ wrong: reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD })
+    gaveUp = password == null
+    tryPassword(gaveUp ? new Error('No password given') : password)
+  }
   try {
     return await task.promise
   } catch (err) {
-    if (err?.name === 'PasswordException')
-      throw new Error('This PDF is password-protected. Remove the password and try again.')
+    if (gaveUp) throw new CancelledError()
     if (err?.name === 'InvalidPDFException')
       throw new Error('This file isn’t a valid PDF, or it’s damaged.')
     throw err
   }
+}
+
+/** Lowers the scale for poster-sized pages, whose canvas would be too big for the browser. */
+export function safeScale(page, scale, maxSide = 4600) {
+  const { width, height } = page.getViewport({ scale: 1 })
+  return Math.min(scale, maxSide / Math.max(width, height))
 }
 
 export async function renderPage(page, scale, { forms = true } = {}) {
@@ -105,6 +117,30 @@ export async function getTextItems(page) {
     })
   }
   return { items, width: viewport.width, height: viewport.height, viewport }
+}
+
+/** Answers typed into a fillable PDF. They live in the form fields, not in the page's text. */
+export async function getAnswerItems(page) {
+  const viewport = page.getViewport({ scale: 1 })
+  const out = []
+  for (const a of await page.getAnnotations({ intent: 'display' })) {
+    if (a.subtype !== 'Widget' || a.hidden || a.password || (a.fieldType !== 'Tx' && a.fieldType !== 'Ch')) continue
+    const raw = Array.isArray(a.fieldValue) ? a.fieldValue.join(', ') : a.fieldValue
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const text = a.fieldType === 'Ch' ? a.options?.find((o) => o.exportValue === raw)?.displayValue || raw : raw
+    const [x1, y1] = viewport.convertToViewportPoint(a.rect[0], a.rect[1])
+    const [x2, y2] = viewport.convertToViewportPoint(a.rect[2], a.rect[3])
+    const x = Math.min(x1, x2)
+    const top = Math.min(y1, y2)
+    const h = Math.abs(y2 - y1)
+    const lines = text.split(/\r\n?|\n/).filter((l) => l.trim())
+    const size = Math.max(6, Math.min(11, (h / lines.length) * 0.65))
+    lines.forEach((str, i) => {
+      const base = lines.length > 1 || a.multiLine ? top + size * (1.1 + i * 1.2) : top + h / 2 + size * 0.35
+      out.push({ str, x: x + 2, base, w: Math.min(Math.abs(x2 - x1), str.length * size * 0.5), size, bold: false, italic: false })
+    })
+  }
+  return out
 }
 
 export function countChars(items) {
